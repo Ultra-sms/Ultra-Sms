@@ -1,0 +1,261 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator record granting access to admin controls and bot settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "telegramId": { "type": "string", "maxLength": 64 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid"]
+    },
+    "BotConfig": {
+      "title": "BotConfig",
+      "description": "Full bot configuration matching Python bot FS_KEYS (admin-only due to provider API keys and panel credentials).",
+      "type": "object",
+      "properties": {
+        "admins": { "type": "array" },
+        "panels": { "type": "array" },
+        "fw_groups": { "type": "array" },
+        "otp_link": { "type": "string", "maxLength": 500 },
+        "otp_channel_link": { "type": "string", "maxLength": 500 },
+        "support_link": { "type": "string", "maxLength": 500 },
+        "withdraw_on": { "type": "boolean" },
+        "min_withdraw": { "type": "number" },
+        "otp_reward": { "type": "number" },
+        "refer_reward": { "type": "number" },
+        "cooldown": { "type": "number" },
+        "num_req": { "type": "number" },
+        "num_share": { "type": "number" },
+        "w_methods": { "type": "array" },
+        "w_group": { "type": "string", "maxLength": 128 },
+        "fj_on": { "type": "boolean" },
+        "fj_channels": { "type": "array" },
+        "stex_auto": { "type": "boolean" },
+        "voltx_auto": { "type": "boolean" },
+        "zenex_auto": { "type": "boolean" },
+        "mino_auto": { "type": "boolean" },
+        "stex_keys": { "type": "array" },
+        "voltx_keys": { "type": "array" },
+        "zenex_keys": { "type": "array" },
+        "mino_keys": { "type": "array" },
+        "search_countries": { "type": "array" },
+        "voltx_search_countries": { "type": "array" },
+        "zenex_search_countries": { "type": "array" },
+        "mino_search_countries": { "type": "array" },
+        "stex_services": { "type": "object" },
+        "voltx_services": { "type": "object" },
+        "zenex_services": { "type": "object" },
+        "mino_services": { "type": "object" },
+        "ws_checker_on": { "type": "boolean" },
+        "tg_checker_on": { "type": "boolean" },
+        "ws_checker_services": { "type": "array" },
+        "ws_checker_files": { "type": "array" },
+        "tg_checker_services": { "type": "array" },
+        "tg_checker_files": { "type": "array" },
+        "master_api_url": { "type": "string", "maxLength": 500 },
+        "master_api_key": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["withdraw_on", "min_withdraw", "otp_reward", "refer_reward", "cooldown", "num_req"]
+    },
+    "PublicConfig": {
+      "title": "PublicConfig",
+      "description": "Non-sensitive public bot configuration and available service catalog for Mini App users.",
+      "type": "object",
+      "properties": {
+        "withdraw_on": { "type": "boolean" },
+        "min_withdraw": { "type": "number" },
+        "otp_reward": { "type": "number" },
+        "refer_reward": { "type": "number" },
+        "cooldown": { "type": "number" },
+        "num_req": { "type": "number" },
+        "num_share": { "type": "number" },
+        "w_methods": { "type": "array" },
+        "otp_link": { "type": "string", "maxLength": 500 },
+        "otp_channel_link": { "type": "string", "maxLength": 500 },
+        "support_link": { "type": "string", "maxLength": 500 },
+        "ws_checker_on": { "type": "boolean" },
+        "tg_checker_on": { "type": "boolean" },
+        "ws_checker_services": { "type": "array" },
+        "tg_checker_services": { "type": "array" },
+        "fj_on": { "type": "boolean" },
+        "fj_channels": { "type": "array" },
+        "services_catalog": { "type": "object" },
+        "search_prefixes": { "type": "array" },
+        "leaderboard": { "type": "array" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["withdraw_on", "min_withdraw", "otp_reward", "refer_reward", "cooldown", "num_req"]
+    },
+    "BotUser": {
+      "title": "BotUser",
+      "description": "Telegram Mini App & Bot user profile, balance, referral counts, and OTP statistics.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "auth_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "telegram_id": { "type": "string", "maxLength": 64 },
+        "display_name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "balance": { "type": "number" },
+        "total_refers": { "type": "number" },
+        "total_otps": { "type": "number" },
+        "total_ws_added": { "type": "number" },
+        "today_otps": { "type": "number" },
+        "last_otp_date": { "type": "string", "maxLength": 20 },
+        "banned": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "referred_by": { "type": "string", "maxLength": 128 },
+        "ref_paid": { "type": "boolean" },
+        "last_withdrawal_id": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "auth_uid", "balance", "total_refers", "total_otps", "total_ws_added", "banned", "verified"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "User payout request processed by admins.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "telegram_id": { "type": "string", "maxLength": 64 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "number": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "processed_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "full_name", "amount", "method", "number", "status", "timestamp"]
+    },
+    "NumberBatch": {
+      "title": "NumberBatch",
+      "description": "Uploaded .txt batch of local phone numbers managed by admins and synced with Python bot.",
+      "type": "object",
+      "properties": {
+        "batch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "filename": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "service": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "rate": { "type": "number" },
+        "total_count": { "type": "number" },
+        "available_count": { "type": "number" },
+        "numbers": { "type": "array" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["batch_id", "filename", "service", "country", "rate", "available_count"]
+    },
+    "StockItem": {
+      "title": "StockItem",
+      "description": "Individual claimable number record from local stock batches.",
+      "type": "object",
+      "properties": {
+        "batch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "service": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "rate": { "type": "number" },
+        "num": { "type": "string", "minLength": 5, "maxLength": 24 },
+        "shares": { "type": "number" },
+        "max_shares": { "type": "number" },
+        "used_by": { "type": "array" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["batch_id", "service", "country", "rate", "num", "shares", "max_shares", "used_by", "active"]
+    },
+    "AssignedSession": {
+      "title": "AssignedSession",
+      "description": "User's active or expired number acquisition session.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "service": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "iso": { "type": "string", "maxLength": 8 },
+        "rate": { "type": "number" },
+        "provider": { "type": "string", "maxLength": 40 },
+        "range_query": { "type": "string", "maxLength": 32 },
+        "numbers": { "type": "array" },
+        "cc_removed": { "type": "boolean" },
+        "expired": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "service", "country", "rate", "numbers", "cc_removed", "expired", "created_at"]
+    },
+    "TrafficEvent": {
+      "title": "TrafficEvent",
+      "description": "Live OTP traffic hit displayed in the 15-minute traffic feed.",
+      "type": "object",
+      "properties": {
+        "service": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "iso": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "flag": { "type": "string", "maxLength": 16 },
+        "masked_number": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "real_range": { "type": "string", "maxLength": 24 },
+        "source": { "type": "string", "maxLength": 32 },
+        "lang": { "type": "string", "maxLength": 16 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["service", "iso", "masked_number", "created_at"]
+    },
+    "LinkedWhatsApp": {
+      "title": "LinkedWhatsApp",
+      "description": "User-linked WhatsApp sender account for personal batch number checking.",
+      "type": "object",
+      "properties": {
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24, "pattern": "^[0-9]+$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["connected", "disconnected"] },
+        "gateway": { "type": "string", "maxLength": 40 },
+        "linked_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["phone", "user_id", "status", "linked_at"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin directory controlling privileged system access."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/BotConfig" },
+      "description": "Full bot configuration document (bot_config) shared with Python bot."
+    },
+    "/public_config/{docId}": {
+      "schema": { "$ref": "#/entities/PublicConfig" },
+      "description": "Publicly readable bot config (app) with rates, methods, and service catalog."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/BotUser" },
+      "description": "User profiles, balances, referrals, and OTP metrics."
+    },
+    "/withdrawals/{reqId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Withdrawal requests created by users and processed by admins."
+    },
+    "/number_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/NumberBatch" },
+      "description": "Admin local stock batches synced with the Python bot."
+    },
+    "/stock_items/{itemId}": {
+      "schema": { "$ref": "#/entities/StockItem" },
+      "description": "Claimable local stock numbers."
+    },
+    "/assigned_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AssignedSession" },
+      "description": "Active and historical user number sessions."
+    },
+    "/traffic_events/{eventId}": {
+      "schema": { "$ref": "#/entities/TrafficEvent" },
+      "description": "Live OTP traffic feed events."
+    },
+    "/linked_whatsapp/{phone}": {
+      "schema": { "$ref": "#/entities/LinkedWhatsApp" },
+      "description": "Linked WhatsApp sender accounts per user."
+    }
+  }
+}

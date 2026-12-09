@@ -1,0 +1,349 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection validation document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // ==========================================
+    // Global Hardened Primitives
+    // ==========================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'r95162855@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ==========================================
+    // Validation Blueprints
+    // ==========================================
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid']) &&
+             data.keys().hasOnly(['uid', 'email', 'telegramId', 'addedAt']) &&
+             isValidId(data.uid) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+             (!('telegramId' in data) || (data.telegramId is string && data.telegramId.size() <= 64)) &&
+             (!('addedAt' in data) || data.addedAt is timestamp);
+    }
+
+    function isValidPublicConfig(data) {
+      return data.keys().hasAll(['withdraw_on', 'min_withdraw', 'otp_reward', 'refer_reward', 'cooldown', 'num_req']) &&
+             data.keys().hasOnly([
+               'withdraw_on', 'min_withdraw', 'otp_reward', 'refer_reward', 'cooldown',
+               'num_req', 'num_share', 'w_methods', 'otp_link', 'otp_channel_link',
+               'support_link', 'ws_checker_on', 'tg_checker_on', 'ws_checker_services',
+               'tg_checker_services', 'fj_on', 'fj_channels', 'services_catalog',
+               'search_prefixes', 'leaderboard', 'updated_at'
+             ]) &&
+             data.withdraw_on is bool &&
+             data.min_withdraw is number && data.min_withdraw >= 0 &&
+             data.otp_reward is number && data.otp_reward >= 0 &&
+             data.refer_reward is number && data.refer_reward >= 0 &&
+             data.cooldown is number && data.cooldown >= 0 &&
+             data.num_req is number && data.num_req >= 1 && data.num_req <= 20 &&
+             (!('num_share' in data) || (data.num_share is number && data.num_share >= 1)) &&
+             (!('otp_link' in data) || (data.otp_link is string && data.otp_link.size() <= 500)) &&
+             (!('otp_channel_link' in data) || (data.otp_channel_link is string && data.otp_channel_link.size() <= 500)) &&
+             (!('support_link' in data) || (data.support_link is string && data.support_link.size() <= 500)) &&
+             (!('w_methods' in data) || (data.w_methods is list && data.w_methods.size() <= 20 && (data.w_methods.size() == 0 || data.w_methods[0] is string))) &&
+             (!('fj_on' in data) || data.fj_on is bool) &&
+             (!('fj_channels' in data) || (data.fj_channels is list && data.fj_channels.size() <= 20 && (data.fj_channels.size() == 0 || data.fj_channels[0] is string))) &&
+             (!('ws_checker_on' in data) || data.ws_checker_on is bool) &&
+             (!('tg_checker_on' in data) || data.tg_checker_on is bool) &&
+             (!('ws_checker_services' in data) || (data.ws_checker_services is list && data.ws_checker_services.size() <= 50 && (data.ws_checker_services.size() == 0 || data.ws_checker_services[0] is string))) &&
+             (!('tg_checker_services' in data) || (data.tg_checker_services is list && data.tg_checker_services.size() <= 50 && (data.tg_checker_services.size() == 0 || data.tg_checker_services[0] is string))) &&
+             (!('search_prefixes' in data) || (data.search_prefixes is list && data.search_prefixes.size() <= 200 && (data.search_prefixes.size() == 0 || data.search_prefixes[0] is string))) &&
+             (!('leaderboard' in data) || (data.leaderboard is list && data.leaderboard.size() <= 25)) &&
+             (!('services_catalog' in data) || data.services_catalog is map);
+    }
+
+    function isValidBotUser(data) {
+      return data.keys().hasAll(['user_id', 'balance', 'total_refers', 'total_otps', 'total_ws_added', 'banned', 'verified']) &&
+             data.keys().hasOnly([
+               'user_id', 'auth_uid', 'telegram_id', 'display_name', 'email',
+               'balance', 'total_refers', 'total_otps', 'total_ws_added',
+               'today_otps', 'last_otp_date', 'banned', 'verified',
+               'referred_by', 'ref_paid', 'last_withdrawal_id',
+               'created_at', 'updated_at'
+             ]) &&
+             (isValidId(data.user_id) || (data.user_id is int && data.user_id > 0)) &&
+             (!('auth_uid' in data) || isValidId(data.auth_uid)) &&
+             (!('telegram_id' in data) || (data.telegram_id is string && data.telegram_id.size() <= 64)) &&
+             (!('display_name' in data) || (data.display_name is string && data.display_name.size() <= 120)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+             data.balance is number && data.balance >= 0 &&
+             data.total_refers is number && data.total_refers >= 0 &&
+             data.total_otps is number && data.total_otps >= 0 &&
+             data.total_ws_added is number && data.total_ws_added >= 0 &&
+             (!('today_otps' in data) || (data.today_otps is number && data.today_otps >= 0)) &&
+             (!('last_otp_date' in data) || (data.last_otp_date is string && data.last_otp_date.size() <= 20)) &&
+             data.banned is bool &&
+             data.verified is bool &&
+             (!('referred_by' in data) || (data.referred_by is string && data.referred_by.size() <= 128)) &&
+             (!('ref_paid' in data) || data.ref_paid is bool) &&
+             (!('last_withdrawal_id' in data) || (data.last_withdrawal_id is string && data.last_withdrawal_id.size() <= 128));
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll(['user_id', 'full_name', 'amount', 'method', 'number', 'status', 'timestamp']) &&
+             data.keys().hasOnly(['user_id', 'telegram_id', 'full_name', 'amount', 'method', 'number', 'status', 'timestamp', 'processed_at']) &&
+             isValidId(data.user_id) &&
+             (!('telegram_id' in data) || (data.telegram_id is string && data.telegram_id.size() <= 64)) &&
+             data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120 &&
+             data.amount is number && data.amount > 0 && data.amount <= 1000000 &&
+             data.method is string && data.method.size() >= 1 && data.method.size() <= 60 &&
+             data.number is string && data.number.size() >= 3 && data.number.size() <= 64 &&
+             data.status in ['pending', 'approved', 'rejected'] &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidStockItem(data) {
+      return data.keys().hasAll(['batch_id', 'service', 'country', 'rate', 'num', 'shares', 'max_shares', 'used_by', 'active']) &&
+             data.keys().hasOnly(['batch_id', 'service', 'country', 'rate', 'num', 'shares', 'max_shares', 'used_by', 'active']) &&
+             isValidId(data.batch_id) &&
+             data['service'] is string && data['service'].size() >= 1 && data['service'].size() <= 60 &&
+             data.country is string && data.country.size() >= 1 && data.country.size() <= 60 &&
+             data.rate is number && data.rate >= 0 &&
+             data.num is string && data.num.size() >= 5 && data.num.size() <= 24 &&
+             data.shares is number && data.shares >= 0 &&
+             data.max_shares is number && data.max_shares >= 1 &&
+             data.used_by is list && data.used_by.size() <= 50 && (data.used_by.size() == 0 || data.used_by[0] is string) &&
+             data.active is bool;
+    }
+
+    function isValidAssignedSession(data) {
+      return data.keys().hasAll(['user_id', 'service', 'country', 'rate', 'numbers', 'cc_removed', 'expired', 'created_at']) &&
+             data.keys().hasOnly(['user_id', 'service', 'country', 'iso', 'rate', 'provider', 'range_query', 'numbers', 'cc_removed', 'expired', 'created_at']) &&
+             isValidId(data.user_id) &&
+             data['service'] is string && data['service'].size() >= 1 && data['service'].size() <= 60 &&
+             data.country is string && data.country.size() >= 1 && data.country.size() <= 60 &&
+             (!('iso' in data) || (data.iso is string && data.iso.size() <= 8)) &&
+             data.rate is number && data.rate >= 0 &&
+             (!('provider' in data) || (data.provider is string && data.provider.size() <= 40)) &&
+             (!('range_query' in data) || (data.range_query is string && data.range_query.size() <= 32)) &&
+             data.numbers is list && data.numbers.size() >= 1 && data.numbers.size() <= 25 && (data.numbers[0] is map) &&
+             data.cc_removed is bool &&
+             data.expired is bool &&
+             data.created_at is timestamp;
+    }
+
+    function isValidTrafficEvent(data) {
+      return data.keys().hasAll(['service', 'iso', 'masked_number', 'created_at']) &&
+             data.keys().hasOnly(['service', 'iso', 'flag', 'masked_number', 'real_range', 'source', 'lang', 'created_at']) &&
+             data['service'] is string && data['service'].size() >= 1 && data['service'].size() <= 60 &&
+             data.iso is string && data.iso.size() >= 1 && data.iso.size() <= 8 &&
+             (!('flag' in data) || (data.flag is string && data.flag.size() <= 16)) &&
+             data.masked_number is string && data.masked_number.size() >= 3 && data.masked_number.size() <= 40 &&
+             (!('real_range' in data) || (data.real_range is string && data.real_range.size() <= 24)) &&
+             (!('source' in data) || (data.source is string && data.source.size() <= 32)) &&
+             (!('lang' in data) || (data.lang is string && data.lang.size() <= 16)) &&
+             data.created_at is timestamp;
+    }
+
+    function isValidLinkedWhatsApp(data) {
+      return data.keys().hasAll(['phone', 'user_id', 'status', 'linked_at']) &&
+             data.keys().hasOnly(['phone', 'user_id', 'status', 'gateway', 'linked_at']) &&
+             data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 && data.phone.matches('^[0-9]+$') &&
+             isValidId(data.user_id) &&
+             data.status in ['connected', 'disconnected'] &&
+             (!('gateway' in data) || (data.gateway is string && data.gateway.size() <= 40)) &&
+             data.linked_at is timestamp;
+    }
+
+    // ==========================================
+    // Collection Rules
+    // ==========================================
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdmin(incoming());
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // Full config (Admin-only, contains API keys and panel credentials)
+    match /settings/{docId} {
+      allow get: if isAdmin() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    // Non-sensitive config readable by signed-in users
+    match /public_config/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId) && isValidPublicConfig(incoming());
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.auth_uid == request.auth.uid);
+
+      allow create: if isSignedIn() && isValidId(userId) && isValidBotUser(incoming()) && (
+                       isAdmin() ||
+                       (
+                         isOwner(userId) &&
+                         incoming().user_id == userId &&
+                         'auth_uid' in incoming() &&
+                         incoming().auth_uid == request.auth.uid &&
+                         incoming().balance == 0 &&
+                         incoming().total_refers == 0 &&
+                         incoming().total_otps == 0 &&
+                         incoming().total_ws_added == 0 &&
+                         incoming().banned == false &&
+                         incoming().verified == false &&
+                         incoming().created_at == request.time &&
+                         incoming().updated_at == request.time
+                       )
+                     );
+
+      allow update: if isSignedIn() && isValidId(userId) && isValidBotUser(incoming()) && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          incoming().user_id == existing().user_id &&
+          incoming().auth_uid == existing().auth_uid &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          (
+            // Action 1: Update display profile fields only
+            (incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'email', 'telegram_id', 'updated_at'])) ||
+            // Action 2: Atomic withdrawal balance debit verified via getAfter
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'last_withdrawal_id', 'updated_at']) &&
+              incoming().balance < existing().balance &&
+              incoming().balance >= 0 &&
+              isValidId(incoming().last_withdrawal_id) &&
+              getAfter(/databases/$(database)/documents/withdrawals/$(incoming().last_withdrawal_id)).data.user_id == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/withdrawals/$(incoming().last_withdrawal_id)).data.status == 'pending' &&
+              getAfter(/databases/$(database)/documents/withdrawals/$(incoming().last_withdrawal_id)).data.amount == (existing().balance - incoming().balance)
+            )
+          )
+        )
+      );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /withdrawals/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) && (isAdmin() || existing().user_id == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.user_id == request.auth.uid);
+
+      allow create: if isSignedIn() && isValidId(reqId) && isValidWithdrawal(incoming()) &&
+                       incoming().user_id == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().timestamp == request.time;
+
+      allow update: if isAdmin() && isValidId(reqId) && isValidWithdrawal(incoming()) &&
+                       existing().status == 'pending' &&
+                       (incoming().status == 'approved' || incoming().status == 'rejected') &&
+                       incoming().user_id == existing().user_id &&
+                       incoming().amount == existing().amount &&
+                       incoming().timestamp == existing().timestamp;
+
+      allow delete: if isAdmin() && isValidId(reqId);
+    }
+
+    // Raw local batches (Admin + Python Bot sync only)
+    match /number_batches/{batchId} {
+      allow get: if isAdmin() && isValidId(batchId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(batchId);
+    }
+
+    // Claimable stock items
+    match /stock_items/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.active == true);
+      allow create, delete: if isAdmin() && isValidId(itemId);
+      allow update: if isSignedIn() && isValidId(itemId) && isValidStockItem(incoming()) && (
+        isAdmin() ||
+        (
+          existing().active == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['shares', 'used_by', 'active']) &&
+          incoming().shares == existing().shares + 1 &&
+          incoming().used_by.size() == existing().used_by.size() + 1 &&
+          incoming().used_by.hasAll(existing().used_by) &&
+          request.auth.uid in incoming().used_by &&
+          !(request.auth.uid in existing().used_by)
+        )
+      );
+    }
+
+    match /assigned_sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (isAdmin() || existing().user_id == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.user_id == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(sessionId) && isValidAssignedSession(incoming()) &&
+                       incoming().user_id == request.auth.uid &&
+                       incoming().created_at == request.time;
+      allow update: if isSignedIn() && isValidId(sessionId) && isValidAssignedSession(incoming()) && (
+        isAdmin() ||
+        (
+          existing().user_id == request.auth.uid &&
+          incoming().user_id == existing().user_id &&
+          incoming().created_at == existing().created_at &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['cc_removed', 'expired'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(sessionId);
+    }
+
+    match /traffic_events/{eventId} {
+      allow get, list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(eventId) && isValidTrafficEvent(incoming()) &&
+                       incoming().created_at == request.time;
+      allow update, delete: if isAdmin() && isValidId(eventId);
+    }
+
+    match /linked_whatsapp/{phone} {
+      allow get: if isSignedIn() && isValidId(phone) && (isAdmin() || existing().user_id == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.user_id == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(phone) && isValidLinkedWhatsApp(incoming()) &&
+                       incoming().user_id == request.auth.uid &&
+                       incoming().phone == phone &&
+                       incoming().linked_at == request.time;
+      allow update: if isSignedIn() && isValidId(phone) && isValidLinkedWhatsApp(incoming()) && (
+        isAdmin() ||
+        (
+          existing().user_id == request.auth.uid &&
+          incoming().user_id == existing().user_id &&
+          incoming().phone == existing().phone &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        )
+      );
+      allow delete: if isSignedIn() && isValidId(phone) && (isAdmin() || existing().user_id == request.auth.uid);
+    }
+  }
+}
