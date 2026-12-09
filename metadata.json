@@ -1,5 +1,5 @@
 {
-  "name": "DXA OTP Mini App",
+  "name": "ULTRA OTP Mini App",
   "description": "Telegram Mini App & Admin Control Center for OTP numbers, WhatsApp/Telegram checkers, live 15m traffic, 2FA, and Firestore bot sync.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
