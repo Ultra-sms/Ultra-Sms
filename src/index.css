@@ -18,7 +18,80 @@
   }
 }
 
-/* Smooth custom scrollbars for dense tables */
+.tg-safe-top {
+  padding-top: max(12px, var(--tg-content-safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+}
+
+/* 3D Cloth-Wave Flag Animation */
+@keyframes flagWave {
+  0%, 100% {
+    transform: perspective(140px) rotateY(0deg) rotateZ(0deg) skewY(0deg) scale(1);
+  }
+  25% {
+    transform: perspective(140px) rotateY(20deg) rotateZ(-4deg) skewY(-2deg) scale(1.06);
+  }
+  50% {
+    transform: perspective(140px) rotateY(-8deg) rotateZ(2.5deg) skewY(1.5deg) scale(1.01);
+  }
+  75% {
+    transform: perspective(140px) rotateY(15deg) rotateZ(-3deg) skewY(-1.5deg) scale(1.04);
+  }
+}
+
+.animate-flag-wave {
+  display: inline-block;
+  transform-origin: left center;
+  animation: flagWave 2.4s ease-in-out infinite;
+  will-change: transform;
+  filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.22));
+}
+
+/* Gentle Animated Service Logo Float */
+@keyframes logoFloat {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.05);
+  }
+}
+
+.animate-logo-float {
+  animation: logoFloat 3s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Ambient Aurora Drift */
+@keyframes auroraDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(12px, -10px, 0) scale(1.08);
+    opacity: 0.7;
+  }
+}
+
+.animate-aurora {
+  animation: auroraDrift 7s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Dual-Theme Frosted Aurora Glass Card */
+.aurora-glass {
+  @apply bg-white/80 dark:bg-[#130c29]/75 backdrop-blur-xl border border-violet-200/75 dark:border-white/12 shadow-[0_8px_32px_rgba(91,33,182,0.08)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)];
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-flag-wave,
+  .animate-logo-float,
+  .animate-aurora {
+    animation: none;
+  }
+}
+
+/* Smooth custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -29,10 +102,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
+  background: rgba(139, 92, 246, 0.35);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.55);
+  background: rgba(139, 92, 246, 0.6);
 }

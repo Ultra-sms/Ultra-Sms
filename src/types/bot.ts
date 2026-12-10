@@ -254,6 +254,23 @@ export interface LiveOtpItem {
   cleanNumber: string;
   otp: string | null;
   text: string;
-  source: string;
+  service: string;
   timestamp: number;
+}
+
+export interface LiveTrafficHit {
+  id: string;
+  service: string;
+  range: string;
+  maskedNumber: string;
+  otp: string | null;
+  messagePreview: string;
+  timestamp: number;
+}
+
+export interface HotRangeBucket {
+  range: string;
+  service: string;
+  hits: number;
+  lastTimestamp: number;
 }

@@ -4,21 +4,218 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as cheerio from 'cheerio';
 
 dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 
-const STEX_BASE_URL = 'https://api.2oo9.cloud/MXS47FLFX0U/tness/@public/api';
 const VOLTX_BASE_URL = 'https://api.2oo9.cloud/MXS47FLFX0U/tnevs/@public/api';
-const ZENEX_BASE_URL = 'https://api.zenexnetwork.com';
-const MINO_BASE_URL = 'https://minosms.com';
+const PANEL_API_KEY = process.env.VOLTX_API_KEY || 'MJCF6COWYA4';
 const DEFAULT_CHECKER_URL = 'https://bot.orabitsms.site/api';
+const OTP_REWARD_BDT = Number(process.env.OTP_REWARD || 2.5);
+const MIN_WITHDRAW_BDT = Number(process.env.MIN_WITHDRAW || 30);
+const DEFAULT_METHODS = ['bKash', 'Nagad', 'Binance'];
+
+const DATA_DIR = path.resolve(__dirname, '.data');
+const STORE_PATH = path.join(DATA_DIR, 'runtime-store.json');
+
+interface TelegramParsedUser {
+  id: number;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  photo_url?: string;
+}
+
+interface StoredUser {
+  user_id: string;
+  telegram_id: string;
+  display_name: string;
+  username?: string;
+  photo_url?: string;
+  balance: number;
+  total_otps: number;
+  today_otps: number;
+  last_otp_date: string;
+  total_ws_added: number;
+  banned: boolean;
+  verified: boolean;
+}
+
+interface StoredWithdrawal {
+  id: string;
+  user_id: string;
+  full_name: string;
+  amount: number;
+  method: string;
+  number: string;
+  status: 'pending' | 'approved' | 'rejected';
+  timestamp: number;
+}
+
+interface LiveOtpMessage {
+  id: string;
+  number: string;
+  cleanNumber: string;
+  otp: string | null;
+  text: string;
+  service: string;
+  timestamp: number;
+}
+
+interface LiveTrafficHit {
+  id: string;
+  service: string;
+  range: string;
+  maskedNumber: string;
+  otp: string | null;
+  messagePreview: string;
+  timestamp: number;
+}
+
+interface HotRangeBucket {
+  range: string;
+  service: string;
+  hits: number;
+  lastTimestamp: number;
+}
+
+interface PersistentStore {
+  users: Record<string, StoredUser>;
+  withdrawals: StoredWithdrawal[];
+  creditedOtpIds: string[];
+}
 
 function cleanDigits(val: unknown): string {
   return String(val ?? '').replace(/\D+/g, '');
+}
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function maskPhone(raw: string): string {
+  const digits = cleanDigits(raw);
+  if (digits.length < 6) return `${digits}•••`;
+  const head = digits.slice(0, Math.min(6, digits.length - 2));
+  const tail = digits.slice(-2);
+  return `${head}••••${tail}`;
+}
+
+function normalizeServiceName(rawSid: string, msgText: string): string {
+  const combined = `${rawSid} ${msgText}`.toLowerCase();
+  if (combined.includes('whatsapp') || combined.includes('whatsa')) return 'WHATSAPP';
+  if (combined.includes('telegram') || combined.includes('t.me')) return 'TELEGRAM';
+  if (combined.includes('facebook') || combined.includes('meta') || /\bfb\b/.test(combined)) return 'FACEBOOK';
+  if (combined.includes('google') || combined.includes('gmail') || combined.includes('g-')) return 'GOOGLE';
+  if (combined.includes('instagram') || combined.includes('insta')) return 'INSTAGRAM';
+  if (combined.includes('tiktok')) return 'TIKTOK';
+  if (combined.includes('binance') || combined.includes('bnb')) return 'BINANCE';
+  if (combined.includes('apple') || combined.includes('icloud') || combined.includes('itunes')) return 'APPLE';
+  if (combined.includes('amazon') || combined.includes('amzn')) return 'AMAZON';
+  if (combined.includes('paypal')) return 'PAYPAL';
+  if (combined.includes('discord')) return 'DISCORD';
+  if (combined.includes('snapchat')) return 'SNAPCHAT';
+  if (combined.includes('microsoft') || combined.includes('outlook') || combined.includes('hotmail')) return 'MICROSOFT';
+  if (combined.includes('netflix')) return 'NETFLIX';
+  if (combined.includes('uber')) return 'UBER';
+  if (combined.includes('twitter') || combined.includes('x.com')) return 'TWITTER';
+  if (combined.includes('bybit')) return 'BYBIT';
+  if (combined.includes('shopee')) return 'SHOPEE';
+  if (combined.includes('viber')) return 'VIBER';
+  if (combined.includes('signal')) return 'SIGNAL';
+  if (combined.includes('chatgpt') || combined.includes('openai')) return 'CHATGPT';
+  const clean = rawSid.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return clean && clean !== 'UNKNOWN' ? clean.slice(0, 16) : 'SMS';
+}
+
+function extractOtpInline(text: string): string | null {
+  const clean = String(text || '').replace(/[\u200B-\u200D\uFEFF]/g, '');
+  const multi = clean.match(/(\d{3}[-\s]+\d{3})|(\d{2}[-\s]+\d{2}[-\s]+\d{2})/);
+  if (multi) return multi[0].replace(/\s+/g, '');
+  const gMatch = clean.match(/G-(\d{6})/i);
+  if (gMatch) return gMatch[1];
+  const digits = clean.match(/(?<!\d)\d{4,8}(?!\d)/);
+  return digits ? digits[0] : null;
+}
+
+function loadStore(): PersistentStore {
+  try {
+    if (fs.existsSync(STORE_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(STORE_PATH, 'utf-8')) as Partial<PersistentStore>;
+      return {
+        users: raw.users || {},
+        withdrawals: Array.isArray(raw.withdrawals) ? raw.withdrawals : [],
+        creditedOtpIds: Array.isArray(raw.creditedOtpIds) ? raw.creditedOtpIds : [],
+      };
+    }
+  } catch {
+    // Fall back to fresh empty store
+  }
+  return { users: {}, withdrawals: [], creditedOtpIds: [] };
+}
+
+const store: PersistentStore = loadStore();
+
+function saveStore() {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (store.creditedOtpIds.length > 2000) {
+      store.creditedOtpIds = store.creditedOtpIds.slice(-1500);
+    }
+    fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2));
+  } catch {
+    // Non-fatal persistence warning
+  }
+}
+
+function ensureUser(uid: string, profile?: Partial<TelegramParsedUser>): StoredUser {
+  const cleanId = uid.trim() || 'guest_session';
+  const fullName = [profile?.first_name, profile?.last_name].filter(Boolean).join(' ').trim();
+  const existing = store.users[cleanId];
+  const today = todayIsoDate();
+
+  if (existing) {
+    let changed = false;
+    if (fullName && existing.display_name !== fullName) {
+      existing.display_name = fullName;
+      changed = true;
+    }
+    if (profile?.username && existing.username !== profile.username) {
+      existing.username = profile.username;
+      changed = true;
+    }
+    if (profile?.photo_url && existing.photo_url !== profile.photo_url) {
+      existing.photo_url = profile.photo_url;
+      changed = true;
+    }
+    if (existing.last_otp_date !== today) {
+      existing.today_otps = 0;
+      existing.last_otp_date = today;
+      changed = true;
+    }
+    if (changed) saveStore();
+    return existing;
+  }
+
+  const created: StoredUser = {
+    user_id: cleanId,
+    telegram_id: cleanId,
+    display_name: fullName || profile?.username || 'Telegram User',
+    username: profile?.username,
+    photo_url: profile?.photo_url,
+    balance: 0,
+    total_otps: 0,
+    today_otps: 0,
+    last_otp_date: today,
+    total_ws_added: 0,
+    banned: false,
+    verified: true,
+  };
+  store.users[cleanId] = created;
+  saveStore();
+  return created;
 }
 
 function validateExternalHttpUrl(rawUrl: string): URL {
@@ -41,35 +238,12 @@ function validateExternalHttpUrl(rawUrl: string): URL {
     host.startsWith('169.254.') ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(host)
   ) {
-    throw new Error('Private or loopback hostnames are blocked.');
+    throw new Error('Private hostnames are blocked.');
   }
   return parsed;
 }
 
-function solveMathCaptcha(text: string): string {
-  const match = text.match(/(\d{1,3})\s*(\+|\-|\*|x|\/|plus|minus|times|divided|div)\s*(\d{1,3})/i);
-  if (!match) return '0';
-  const a = Number.parseInt(match[1], 10);
-  const op = match[2].toLowerCase();
-  const b = Number.parseInt(match[3], 10);
-  if (op === '+' || op === 'plus') return String(a + b);
-  if (op === '-' || op === 'minus') return String(a - b);
-  if (op === '*' || op === 'x' || op === 'times') return String(a * b);
-  if (op === '/' || op === 'div' || op === 'divided') return String(b !== 0 ? Math.floor(a / b) : 0);
-  return '0';
-}
-
-function extractOtpInline(text: string): string | null {
-  const clean = String(text || '').replace(/[\u200B-\u200D\uFEFF]/g, '');
-  const multi = clean.match(/(\d{3}[-\s]+\d{3})|(\d{2}[-\s]+\d{2}[-\s]+\d{2})/);
-  if (multi) return multi[0].replace(/\s+/g, '');
-  const gMatch = clean.match(/G-(\d{6})/i);
-  if (gMatch) return gMatch[1];
-  const digits = clean.match(/(?<!\d)\d{4,8}(?!\d)/);
-  return digits ? digits[0] : null;
-}
-
-async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 15000): Promise<{ status: number; data: Record<string, unknown> }> {
+async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 9000): Promise<{ status: number; data: Record<string, unknown> }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -85,82 +259,21 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 
   }
 }
 
-interface TelegramParsedUser {
-  id: number;
-  first_name?: string;
-  last_name?: string;
-  username?: string;
-  photo_url?: string;
-}
-
-interface CachedPanel {
-  id: string;
-  name: string;
-  type: 'API Panel' | 'Auto Captcha Panel';
-  login_url?: string;
-  username?: string;
-  password?: string;
-  msg_link: string;
-  num_col_name: string;
-  msg_col_name: string;
-  num_col_idx: number;
-  msg_col_idx: number;
-  active?: boolean;
-}
-
-interface LiveOtpMessage {
-  id: string;
-  number: string;
-  cleanNumber: string;
-  otp: string | null;
-  text: string;
-  source: string;
-  timestamp: number;
-}
-
-const runtimePanels: CachedPanel[] = [];
-const liveOtpInbox: LiveOtpMessage[] = [];
-let lastPanelPollAt = 0;
-
-function getAdminTelegramIds(): Set<string> {
-  const raw = process.env.ADMIN_TELEGRAM_IDS || '7743811383';
-  return new Set(
-    raw
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
-}
-
 function verifyTelegramInitData(initData: string): {
   verified: boolean;
   user: TelegramParsedUser | null;
-  isAdmin: boolean;
-  reason?: string;
 } {
   const token = process.env.TELEGRAM_BOT_TOKEN;
-  if (!initData) {
-    return { verified: false, user: null, isAdmin: false, reason: 'Missing initData' };
-  }
+  if (!initData) return { verified: false, user: null };
 
   try {
     const params = new URLSearchParams(initData);
     const rawUser = params.get('user');
     const parsedUser = rawUser ? (JSON.parse(rawUser) as TelegramParsedUser) : null;
-
-    if (!token) {
-      return {
-        verified: false,
-        user: parsedUser,
-        isAdmin: false,
-        reason: 'Server TELEGRAM_BOT_TOKEN not configured',
-      };
-    }
+    if (!token) return { verified: false, user: parsedUser };
 
     const hash = params.get('hash');
-    if (!hash) {
-      return { verified: false, user: parsedUser, isAdmin: false, reason: 'Missing hash' };
-    }
+    if (!hash) return { verified: false, user: parsedUser };
 
     params.delete('hash');
     const dataCheckString = Array.from(params.entries())
@@ -172,164 +285,166 @@ function verifyTelegramInitData(initData: string): {
     const computedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
     const verified = crypto.timingSafeEqual(Buffer.from(computedHash, 'hex'), Buffer.from(hash, 'hex'));
 
-    if (!verified || !parsedUser) {
-      return { verified: false, user: null, isAdmin: false, reason: 'Signature mismatch' };
-    }
-
-    const isAdmin = getAdminTelegramIds().has(String(parsedUser.id));
-    return { verified: true, user: parsedUser, isAdmin };
+    return { verified, user: verified ? parsedUser : parsedUser };
   } catch {
-    return { verified: false, user: null, isAdmin: false, reason: 'Verification failed' };
+    return { verified: false, user: null };
   }
 }
 
-async function fetchPanelRows(panel: Record<string, unknown>): Promise<{
-  ok: boolean;
-  statusMessage: string;
-  sampleRows: Array<{ number: string; message: string; otp: string | null }>;
-}> {
-  const {
-    type = 'API Panel',
-    login_url = '',
-    username = '',
-    password = '',
-    msg_link = '',
-    num_col_name = 'number',
-    msg_col_name = 'message',
-    num_col_idx = 1,
-    msg_col_idx = 2,
-  } = panel;
+const liveOtpInbox: LiveOtpMessage[] = [];
+const liveTrafficFeed: LiveTrafficHit[] = [];
+let hotRangesCache: HotRangeBucket[] = [];
+const numberOwners = new Map<string, { userId: string; rate: number }>();
+let lastFeedRefreshAt = 0;
+let inflightRefresh: Promise<void> | null = null;
 
-  const headers: Record<string, string> = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
-  };
-  let cookieHeader = '';
+function recordLiveOtp(entry: { id: string; number: string; text: string; otp: string | null; service: string; timestamp: number }) {
+  const cleanNumber = cleanDigits(entry.number);
+  if (!cleanNumber || !entry.text) return;
 
-  if (type === 'Auto Captcha Panel' && String(login_url).trim()) {
-    const loginTarget = validateExternalHttpUrl(String(login_url));
-    const pageRes = await fetch(loginTarget.toString(), { headers });
-    const setCookie = pageRes.headers.getSetCookie?.() || [];
-    cookieHeader = setCookie.map((c) => c.split(';')[0]).join('; ');
-    const html = await pageRes.text();
-    const $ = cheerio.load(html);
-    const form = $('form').first();
-    if (form.length === 0) {
-      return { ok: false, statusMessage: 'No HTML login form found at login URL', sampleRows: [] };
-    }
-
-    const formData = new URLSearchParams();
-    form.find('input[type="hidden"]').each((_i, el) => {
-      const name = $(el).attr('name');
-      if (name) formData.set(name, $(el).attr('value') || '');
+  if (!liveOtpInbox.some((m) => m.id === entry.id)) {
+    liveOtpInbox.unshift({
+      id: entry.id,
+      number: entry.number,
+      cleanNumber,
+      otp: entry.otp,
+      text: entry.text.slice(0, 280),
+      service: entry.service,
+      timestamp: entry.timestamp,
     });
-
-    const answer = solveMathCaptcha(form.text() || html);
-    const userField =
-      form.find('input[name*="user" i], input[name*="email" i], input[name*="login" i]').attr('name') || 'username';
-    const passField = form.find('input[type="password"]').attr('name') || 'password';
-    const capField =
-      form.find('input[name*="ans" i], input[name*="captcha" i], input[placeholder*="answer" i]').attr('name') ||
-      'answer';
-
-    formData.set(userField, String(username || ''));
-    formData.set(passField, String(password || ''));
-    formData.set(capField, answer);
-
-    const actionAttr = form.attr('action');
-    const postTarget = actionAttr ? new URL(actionAttr, loginTarget).toString() : loginTarget.toString();
-    const loginPost = await fetch(postTarget, {
-      method: 'POST',
-      headers: {
-        ...headers,
-        Cookie: cookieHeader,
-        Referer: loginTarget.toString(),
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: formData.toString(),
-      redirect: 'manual',
-    });
-    const postCookies = loginPost.headers.getSetCookie?.() || [];
-    if (postCookies.length > 0) {
-      cookieHeader = [cookieHeader, ...postCookies.map((c) => c.split(';')[0])].filter(Boolean).join('; ');
-    }
+    if (liveOtpInbox.length > 400) liveOtpInbox.length = 400;
   }
 
-  if (!String(msg_link).trim()) {
-    return { ok: true, statusMessage: 'Login handshake completed (no message link provided)', sampleRows: [] };
-  }
-
-  const msgTarget = validateExternalHttpUrl(String(msg_link));
-  const cdrRes = await fetch(msgTarget.toString(), {
-    headers: { ...headers, ...(cookieHeader ? { Cookie: cookieHeader } : {}) },
-  });
-  const bodyText = await cdrRes.text();
-  const sampleRows: Array<{ number: string; message: string; otp: string | null }> = [];
-
-  try {
-    const parsedJson = JSON.parse(bodyText) as unknown;
-    const rows = Array.isArray(parsedJson)
-      ? parsedJson
-      : Array.isArray((parsedJson as Record<string, unknown>)?.aaData)
-        ? ((parsedJson as Record<string, unknown>).aaData as unknown[])
-        : Array.isArray((parsedJson as Record<string, unknown>)?.data)
-          ? ((parsedJson as Record<string, unknown>).data as unknown[])
-          : [];
-    for (const item of rows.slice(0, 25)) {
-      if (Array.isArray(item)) {
-        const num = String(item[Number(num_col_idx) - 1] || '');
-        const msg = String(item[Number(msg_col_idx) - 1] || '');
-        sampleRows.push({ number: num, message: msg.slice(0, 200), otp: extractOtpInline(msg) });
-      } else if (item && typeof item === 'object') {
-        const rec = item as Record<string, unknown>;
-        const num = String(rec[String(num_col_name)] || rec.number || rec.phone || '');
-        const msg = String(rec[String(msg_col_name)] || rec.message || rec.sms || '');
-        sampleRows.push({ number: num, message: msg.slice(0, 200), otp: extractOtpInline(msg) });
+  // Credit real balance automatically once per unique OTP
+  if (entry.otp && !store.creditedOtpIds.includes(entry.id)) {
+    for (const [assignedNum, owner] of numberOwners.entries()) {
+      const suffixA = assignedNum.slice(-8);
+      const suffixB = cleanNumber.slice(-8);
+      const matched =
+        cleanNumber === assignedNum ||
+        (suffixA.length >= 7 && cleanNumber.endsWith(suffixA)) ||
+        (suffixB.length >= 7 && assignedNum.endsWith(suffixB));
+      if (matched) {
+        store.creditedOtpIds.push(entry.id);
+        const user = ensureUser(owner.userId);
+        user.balance = Number((user.balance + owner.rate).toFixed(2));
+        user.total_otps += 1;
+        user.today_otps += 1;
+        saveStore();
+        break;
       }
     }
-  } catch {
-    const $ = cheerio.load(bodyText);
-    $('table tr')
-      .slice(1, 25)
-      .each((_i, tr) => {
-        const cells = $(tr)
-          .find('td')
-          .map((_j, td) => $(td).text().trim())
-          .get();
-        if (cells.length > 0) {
-          const num = cells[Math.max(0, Number(num_col_idx) - 1)] || '';
-          const msg = cells[Math.max(0, Number(msg_col_idx) - 1)] || '';
-          if (num || msg) {
-            sampleRows.push({ number: num, message: msg.slice(0, 200), otp: extractOtpInline(msg) });
-          }
-        }
-      });
   }
-
-  return {
-    ok: cdrRes.ok,
-    statusMessage: `HTTP ${cdrRes.status} · Parsed ${sampleRows.length} rows`,
-    sampleRows,
-  };
 }
 
-function recordOtpMessage(msg: { number: string; text: string; otp?: string | null; source: string }) {
-  const cleanNumber = cleanDigits(msg.number);
-  if (!cleanNumber || !msg.text) return;
-  const otp = msg.otp ?? extractOtpInline(msg.text);
-  const id = `${cleanNumber}_${otp || msg.text.slice(0, 24)}`;
-  if (liveOtpInbox.some((m) => m.id === id)) return;
-  liveOtpInbox.unshift({
-    id,
-    number: msg.number,
-    cleanNumber,
-    otp,
-    text: msg.text.slice(0, 280),
-    source: msg.source,
-    timestamp: Date.now(),
-  });
-  if (liveOtpInbox.length > 300) {
-    liveOtpInbox.length = 300;
-  }
+async function refreshPanelFeed(force = false): Promise<void> {
+  if (!force && Date.now() - lastFeedRefreshAt < 2000) return;
+  if (inflightRefresh) return inflightRefresh;
+
+  inflightRefresh = (async () => {
+    try {
+      lastFeedRefreshAt = Date.now();
+      const [consoleRes, successRes] = await Promise.allSettled([
+        fetchJsonWithTimeout(`${VOLTX_BASE_URL}/console`, { method: 'GET', headers: { mauthapi: PANEL_API_KEY } }, 8000),
+        fetchJsonWithTimeout(`${VOLTX_BASE_URL}/success-otp`, { method: 'GET', headers: { mauthapi: PANEL_API_KEY } }, 8000),
+      ]);
+
+      const nextTraffic: LiveTrafficHit[] = [];
+      const rangeBuckets = new Map<string, HotRangeBucket>();
+
+      if (successRes.status === 'fulfilled') {
+        const data = (successRes.value.data?.data || {}) as Record<string, unknown>;
+        const otps = Array.isArray(data.otps) ? (data.otps as Array<Record<string, unknown>>) : [];
+        for (const item of otps) {
+          const num = cleanDigits(item.number || '');
+          const msgText = String(item.message || '');
+          const sid = String(item.sid || '');
+          const ts = Number(item.time || Date.now());
+          const otp = extractOtpInline(msgText);
+          const otpId = String(item.otp_id || `${num}_${otp || ts}`);
+          const service = normalizeServiceName(sid, msgText);
+          const range = num.slice(0, 6) || num.slice(0, 5);
+
+          if (num && msgText) {
+            recordLiveOtp({ id: otpId, number: num, text: msgText, otp, service, timestamp: ts });
+            nextTraffic.push({
+              id: `otp_${otpId}`,
+              service,
+              range,
+              maskedNumber: maskPhone(num),
+              otp,
+              messagePreview: msgText.slice(0, 110),
+              timestamp: ts,
+            });
+          }
+
+          if (range.length >= 3) {
+            const key = `${service}_${range}`;
+            const cur = rangeBuckets.get(key) || { range, service, hits: 0, lastTimestamp: 0 };
+            cur.hits += 1;
+            cur.lastTimestamp = Math.max(cur.lastTimestamp, ts);
+            rangeBuckets.set(key, cur);
+          }
+        }
+      }
+
+      if (consoleRes.status === 'fulfilled') {
+        const data = (consoleRes.value.data?.data || {}) as Record<string, unknown>;
+        const hits = Array.isArray(data.hits) ? (data.hits as Array<Record<string, unknown>>) : [];
+        for (let i = 0; i < hits.length; i += 1) {
+          const hit = hits[i];
+          const rawRange = String(hit.range || '').replace(/x/gi, '').replace(/\D+/g, '');
+          const range = rawRange.slice(0, 9);
+          if (range.length < 3) continue;
+          const sid = String(hit.sid || '');
+          const msgText = String(hit.message || '');
+          const ts = Number(hit.time || Date.now() - i * 1000);
+          const service = normalizeServiceName(sid, msgText);
+          const otp = extractOtpInline(msgText);
+
+          nextTraffic.push({
+            id: `hit_${range}_${service}_${ts}_${i}`,
+            service,
+            range,
+            maskedNumber: `${range}••••`,
+            otp,
+            messagePreview: msgText.slice(0, 110),
+            timestamp: ts,
+          });
+
+          const key = `${service}_${range}`;
+          const cur = rangeBuckets.get(key) || { range, service, hits: 0, lastTimestamp: 0 };
+          cur.hits += 2;
+          cur.lastTimestamp = Math.max(cur.lastTimestamp, ts);
+          rangeBuckets.set(key, cur);
+        }
+      }
+
+      if (nextTraffic.length > 0) {
+        nextTraffic.sort((a, b) => b.timestamp - a.timestamp);
+        const dedupedTraffic: LiveTrafficHit[] = [];
+        const seen = new Set<string>();
+        for (const t of nextTraffic) {
+          if (seen.has(t.id)) continue;
+          seen.add(t.id);
+          dedupedTraffic.push(t);
+          if (dedupedTraffic.length >= 60) break;
+        }
+        liveTrafficFeed.length = 0;
+        liveTrafficFeed.push(...dedupedTraffic);
+      }
+
+      if (rangeBuckets.size > 0) {
+        hotRangesCache = Array.from(rangeBuckets.values())
+          .sort((a, b) => b.hits - a.hits || b.lastTimestamp - a.lastTimestamp)
+          .slice(0, 10);
+      }
+    } finally {
+      inflightRefresh = null;
+    }
+  })();
+
+  return inflightRefresh;
 }
 
 async function createApp() {
@@ -337,412 +452,122 @@ async function createApp() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, timestamp: Date.now() });
+  });
+
+  // Auto-authenticate Telegram user & return real stored profile + payouts
+  app.post('/api/user/session', (req: Request, res: Response) => {
+    const { initData, user: rawFallbackUser } = req.body as {
+      initData?: string;
+      user?: TelegramParsedUser;
+    };
+
+    const tg = verifyTelegramInitData(initData || '');
+    const tgUser = tg.user || rawFallbackUser || null;
+    const uid = tgUser?.id ? String(tgUser.id) : 'guest_session';
+    const user = ensureUser(uid, tgUser || undefined);
+    const withdrawals = store.withdrawals.filter((w) => w.user_id === user.user_id).slice(0, 20);
+
     res.json({
-      ok: true,
-      telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
-      timestamp: Date.now(),
+      verified: tg.verified,
+      user,
+      withdrawals,
+      settings: {
+        otp_reward: OTP_REWARD_BDT,
+        min_withdraw: MIN_WITHDRAW_BDT,
+        withdraw_on: true,
+        w_methods: DEFAULT_METHODS,
+      },
     });
   });
 
-  app.post('/api/providers/getnum', async (req: Request, res: Response) => {
+  // Real-time panel traffic + top 10 hot ranges
+  app.get('/api/live/feed', async (_req: Request, res: Response) => {
+    await refreshPanelFeed();
+    res.json({
+      hotRanges: hotRangesCache,
+      traffic: liveTrafficFeed,
+      updatedAt: lastFeedRefreshAt,
+    });
+  });
+
+  // Superfast parallel number pull from built-in panel API
+  app.post('/api/numbers/pull', async (req: Request, res: Response) => {
     try {
-      const { provider, query, count = 3, apiKeys = [] } = req.body as {
-        provider?: string;
-        query?: string;
+      const { range, service = 'WHATSAPP', userId = 'guest_session', count = 3 } = req.body as {
+        range?: string;
+        service?: string;
+        userId?: string;
         count?: number;
-        apiKeys?: string[];
       };
 
-      const targetCount = Math.min(10, Math.max(1, Number(count) || 1));
-      const cleanQuery = String(query || '').trim();
-      const keys = Array.isArray(apiKeys) ? apiKeys.map((k) => String(k).trim()).filter(Boolean) : [];
-      if (!provider || !cleanQuery || keys.length === 0) {
-        res.status(400).json({ error: 'Provider, range query, and at least one API key are required.' });
+      const cleanRange = cleanDigits(range || '');
+      if (cleanRange.length < 3 || cleanRange.length > 10) {
+        res.status(400).json({ error: 'Enter 3 to 10 range digits (e.g. 26134 or 225015).' });
         return;
       }
 
-      const fetched: string[] = [];
-      let lastError = '';
+      const targetCount = Math.min(5, Math.max(1, Number(count) || 3));
+      const results = await Promise.allSettled(
+        Array.from({ length: targetCount }, () =>
+          fetchJsonWithTimeout(
+            `${VOLTX_BASE_URL}/getnum`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', mauthapi: PANEL_API_KEY },
+              body: JSON.stringify({ rid: cleanRange }),
+            },
+            7000,
+          ),
+        ),
+      );
 
-      for (let i = 0; i < targetCount; i += 1) {
-        if (fetched.length >= targetCount) break;
-        for (const apiKey of keys) {
-          try {
-            if (provider === 'stex' || provider === 'voltx') {
-              const baseUrl = provider === 'stex' ? STEX_BASE_URL : VOLTX_BASE_URL;
-              const { data } = await fetchJsonWithTimeout(`${baseUrl}/getnum`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', mauthapi: apiKey },
-                body: JSON.stringify({ rid: cleanQuery }),
-              }, 10000);
-              const meta = (data.meta || {}) as Record<string, unknown>;
-              const payload = (data.data || {}) as Record<string, unknown>;
-              if (Number(meta.code) === 200 && payload) {
-                const num = cleanDigits(payload.no_plus_number || payload.national_number || payload.number || '');
-                if (num) {
-                  fetched.push(num);
-                  break;
-                }
-              } else if (meta.message || data.message) {
-                lastError = String(meta.message || data.message);
-              }
-            } else if (provider === 'zenex') {
-              const { data } = await fetchJsonWithTimeout(`${ZENEX_BASE_URL}/v1/getnum`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', mapikey: apiKey },
-                body: JSON.stringify({ range: cleanQuery, is_national: false, remove_plus: false }),
-              }, 10000);
-              const meta = (data.meta || {}) as Record<string, unknown>;
-              const payload = (data.data || {}) as Record<string, unknown>;
-              if (Number(meta.code) === 200 && payload) {
-                const num = cleanDigits(payload.full_number || payload.number || '');
-                if (num) {
-                  fetched.push(num);
-                  break;
-                }
-              } else if (meta.message || data.message) {
-                lastError = String(meta.message || data.message);
-              }
-            } else if (provider === 'mino') {
-              const { data } = await fetchJsonWithTimeout(`${MINO_BASE_URL}/getnumber`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-MINO-API-KEY': apiKey },
-                body: JSON.stringify({ api_key: apiKey, rid: cleanQuery, national_format: 0, remove_plus: 0 }),
-              }, 10000);
-              const nested = (data.data && typeof data.data === 'object') ? (data.data as Record<string, unknown>) : {};
-              const rawNum = cleanDigits(data.number || nested.number || nested.no_plus_number || '');
-              if (rawNum) {
-                fetched.push(rawNum);
-                break;
-              } else if (data.message || data.error) {
-                lastError = String(data.message || data.error);
-              }
+      const pulled: string[] = [];
+      let lastErr = '';
+
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          const { data } = r.value;
+          const meta = (data.meta || {}) as Record<string, unknown>;
+          const payload = (data.data || {}) as Record<string, unknown>;
+          if (Number(meta.code) === 200 && payload) {
+            const num = cleanDigits(payload.no_plus_number || payload.national_number || payload.number || '');
+            if (num && !pulled.includes(num)) {
+              pulled.push(num);
+              numberOwners.set(num, { userId: String(userId), rate: OTP_REWARD_BDT });
             }
-          } catch (err) {
-            lastError = err instanceof Error ? err.message : 'Upstream provider request failed';
+          } else if (meta.message || data.message) {
+            lastErr = String(meta.message || data.message);
           }
         }
       }
 
-      res.json({ numbers: fetched, error: fetched.length === 0 ? (lastError || 'No stock returned by provider') : undefined });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Provider proxy failed' });
-    }
-  });
-
-  app.post('/api/providers/sync-traffic', async (req: Request, res: Response) => {
-    try {
-      const { provider, apiKey } = req.body as { provider?: string; apiKey?: string };
-      const key = String(apiKey || '').trim();
-      if (!provider || !key) {
-        res.status(400).json({ error: 'Provider and API key are required.' });
+      if (pulled.length === 0) {
+        res.status(404).json({ error: lastErr || 'No stock right now for this range. Try another hot range.' });
         return;
       }
 
-      if (provider === 'stex' || provider === 'voltx') {
-        const base = provider === 'stex' ? STEX_BASE_URL : VOLTX_BASE_URL;
-        const [consoleRes, successRes] = await Promise.all([
-          fetchJsonWithTimeout(`${base}/console`, { method: 'GET', headers: { mauthapi: key } }, 10000),
-          fetchJsonWithTimeout(`${base}/success-otp`, { method: 'GET', headers: { mauthapi: key } }, 10000),
-        ]);
-        res.json({ ok: true, console: consoleRes.data, successOtp: successRes.data });
-        return;
-      }
-
-      if (provider === 'zenex') {
-        const [activeRes, successRes] = await Promise.all([
-          fetchJsonWithTimeout(`${ZENEX_BASE_URL}/v1/active-ranges`, { method: 'GET', headers: { mapikey: key } }, 10000),
-          fetchJsonWithTimeout(`${ZENEX_BASE_URL}/v1/numsuccess/info`, { method: 'GET', headers: { mapikey: key } }, 10000),
-        ]);
-        res.json({ ok: true, activeRanges: activeRes.data, successOtp: successRes.data });
-        return;
-      }
-
-      if (provider === 'mino') {
-        const url = new URL(`${MINO_BASE_URL}/console`);
-        url.searchParams.set('api_key', key);
-        const consoleRes = await fetchJsonWithTimeout(url.toString(), { method: 'GET', headers: { 'X-MINO-API-KEY': key } }, 10000);
-        res.json({ ok: true, console: consoleRes.data });
-        return;
-      }
-
-      res.status(400).json({ error: 'Unsupported provider.' });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Traffic sync failed' });
-    }
-  });
-
-  app.post('/api/checker/ws-status', async (req: Request, res: Response) => {
-    try {
-      const { masterApiUrl, apiKey } = req.body as { masterApiUrl?: string; apiKey?: string };
-      const key = String(apiKey || '').trim();
-      if (!key) {
-        res.status(400).json({ error: 'Master API key is not configured.' });
-        return;
-      }
-      const baseUrl = validateExternalHttpUrl(masterApiUrl || DEFAULT_CHECKER_URL);
-      const endpoint = new URL(`${baseUrl.toString().replace(/\/$/, '')}/user-status`);
-      endpoint.searchParams.set('apiKey', key);
-      const { status, data } = await fetchJsonWithTimeout(endpoint.toString(), { method: 'GET' }, 10000);
-      res.status(status >= 400 ? status : 200).json(data);
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Checker status error' });
-    }
-  });
-
-  app.post('/api/checker/ws-connect', async (req: Request, res: Response) => {
-    try {
-      const { masterApiUrl, apiKey, phone } = req.body as {
-        masterApiUrl?: string;
-        apiKey?: string;
-        phone?: string;
-      };
-      const key = String(apiKey || '').trim();
-      const cleanPhone = cleanDigits(phone || '');
-      if (!key || cleanPhone.length < 7) {
-        res.status(400).json({ error: 'Valid phone number and Master API key are required.' });
-        return;
-      }
-      const baseUrl = validateExternalHttpUrl(masterApiUrl || DEFAULT_CHECKER_URL);
-      const endpoint = `${baseUrl.toString().replace(/\/$/, '')}/connect-whatsapp`;
-      const { status, data } = await fetchJsonWithTimeout(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey: key, phone: cleanPhone }),
-      }, 20000);
-      res.status(status >= 400 ? status : 200).json(data);
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'WhatsApp connect failed' });
-    }
-  });
-
-  app.post('/api/checker/batch-ws', async (req: Request, res: Response) => {
-    try {
-      const { masterApiUrl, apiKey, phones = [], senders = [] } = req.body as {
-        masterApiUrl?: string;
-        apiKey?: string;
-        phones?: string[];
-        senders?: string[];
-      };
-      const key = String(apiKey || '').trim();
-      const cleanPhones = phones.map(cleanDigits).filter(Boolean).slice(0, 25);
-      const cleanSenders = senders.map(cleanDigits).filter(Boolean);
-      if (!key || cleanPhones.length === 0 || cleanSenders.length === 0) {
-        res.status(400).json({ error: 'API key, phones, and at least one linked sender are required.' });
-        return;
-      }
-
-      const baseUrl = validateExternalHttpUrl(masterApiUrl || DEFAULT_CHECKER_URL);
-      const endpoint = `${baseUrl.toString().replace(/\/$/, '')}/check-whatsapp-batch`;
-      const { data } = await fetchJsonWithTimeout(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${key}`,
-        },
-        body: JSON.stringify({
-          apiKey: key,
-          phones: cleanPhones,
-          sender: cleanSenders[0],
-          senders: cleanSenders,
-        }),
-      }, 25000);
-
-      const results: Record<string, 'Good' | 'Bad' | 'Unknown'> = {};
-      for (const p of cleanPhones) results[p] = 'Unknown';
-      const extractList = (arr: unknown, label: 'Good' | 'Bad') => {
-        if (!Array.isArray(arr)) return;
-        for (const item of arr) {
-          const raw = typeof item === 'object' && item !== null ? (item as Record<string, unknown>).phone : item;
-          const list = Array.isArray(raw) ? raw : [raw];
-          for (const ph of list) {
-            const c = cleanDigits(ph);
-            if (c) results[c] = label;
-          }
-        }
-      };
-      extractList(data.notActive, 'Good');
-      extractList(data.active, 'Bad');
-      res.json({ results, raw: data });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'WS batch check failed' });
-    }
-  });
-
-  app.post('/api/checker/batch-tg', async (req: Request, res: Response) => {
-    try {
-      const { masterApiUrl, apiKey, phones = [] } = req.body as {
-        masterApiUrl?: string;
-        apiKey?: string;
-        phones?: string[];
-      };
-      const key = String(apiKey || '').trim();
-      const cleanPhones = phones.map(cleanDigits).filter(Boolean).slice(0, 25);
-      if (!key || cleanPhones.length === 0) {
-        res.status(400).json({ error: 'API key and phones are required.' });
-        return;
-      }
-
-      const baseUrl = validateExternalHttpUrl(masterApiUrl || DEFAULT_CHECKER_URL);
-      const endpoint = `${baseUrl.toString().replace(/\/$/, '')}/check-telegram-batch`;
-      const { data } = await fetchJsonWithTimeout(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${key}`,
-        },
-        body: JSON.stringify({ apiKey: key, phones: cleanPhones }),
-      }, 25000);
-
-      const results: Record<string, 'Good' | 'Bad' | 'Unknown'> = {};
-      for (const p of cleanPhones) results[p] = 'Unknown';
-      const extractList = (arr: unknown, label: 'Good' | 'Bad') => {
-        if (!Array.isArray(arr)) return;
-        for (const item of arr) {
-          const raw = typeof item === 'object' && item !== null ? (item as Record<string, unknown>).phone : item;
-          const list = Array.isArray(raw) ? raw : [raw];
-          for (const ph of list) {
-            const c = cleanDigits(ph);
-            if (c) results[c] = label;
-          }
-        }
-      };
-      extractList(data.notActive, 'Good');
-      extractList(data.active, 'Bad');
-      res.json({ results, raw: data });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'TG batch check failed' });
-    }
-  });
-
-  app.post('/api/panels/test', async (req: Request, res: Response) => {
-    try {
-      const result = await fetchPanelRows(req.body as Record<string, unknown>);
       res.json({
-        ok: result.ok,
-        statusMessage: result.statusMessage,
-        sampleRows: result.sampleRows.slice(0, 8),
+        numbers: pulled,
+        service: service.toUpperCase(),
+        range: cleanRange,
+        rate: OTP_REWARD_BDT,
       });
     } catch (err) {
-      res.status(500).json({ ok: false, statusMessage: err instanceof Error ? err.message : 'Panel test error', sampleRows: [] });
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Could not fetch numbers.' });
     }
   });
 
-  app.post('/api/telegram/session', (req: Request, res: Response) => {
-    const { initData } = req.body as { initData?: string };
-    const result = verifyTelegramInitData(initData || '');
-    res.json(result);
-  });
-
-  app.post('/api/telegram/verify-initdata', (req: Request, res: Response) => {
-    const { initData } = req.body as { initData?: string };
-    const result = verifyTelegramInitData(initData || '');
-    res.json({ verified: result.verified, reason: result.reason });
-  });
-
-  app.post('/api/admin/sync-runtime', async (req: Request, res: Response) => {
-    const { initData, firebaseIdToken, panels } = req.body as {
-      initData?: string;
-      firebaseIdToken?: string;
-      panels?: CachedPanel[];
-    };
-
-    let authorized = false;
-    if (initData) {
-      const tg = verifyTelegramInitData(initData);
-      if (tg.verified && tg.isAdmin) authorized = true;
-    }
-
-    if (!authorized && firebaseIdToken) {
-      try {
-        const cfgRaw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf-8');
-        const cfg = JSON.parse(cfgRaw) as { apiKey?: string };
-        if (cfg.apiKey) {
-          const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${cfg.apiKey}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ idToken: firebaseIdToken }),
-          });
-          const lookup = (await r.json()) as { users?: Array<{ email?: string; emailVerified?: boolean }> };
-          const u = lookup.users?.[0];
-          if (u && u.email === 'r95162855@gmail.com' && u.emailVerified) {
-            authorized = true;
-          }
-        }
-      } catch {
-        authorized = false;
-      }
-    }
-
-    if (!authorized) {
-      res.status(403).json({ error: 'Admin verification required.' });
-      return;
-    }
-
-    if (Array.isArray(panels)) {
-      runtimePanels.length = 0;
-      for (const p of panels.slice(0, 30)) {
-        if (p && p.msg_link) runtimePanels.push(p);
-      }
-    }
-
-    res.json({ ok: true, panelCount: runtimePanels.length });
-  });
-
-  app.post('/api/otp/push', (req: Request, res: Response) => {
-    const expectedSecret = process.env.OTP_SYNC_SECRET || process.env.TELEGRAM_BOT_TOKEN;
-    if (expectedSecret) {
-      const authHeader = req.headers.authorization || '';
-      if (authHeader !== `Bearer ${expectedSecret}`) {
-        res.status(403).json({ error: 'Unauthorized OTP push' });
-        return;
-      }
-    } else if (process.env.NODE_ENV === 'production') {
-      res.status(403).json({ error: 'Server sync secret not configured.' });
-      return;
-    }
-    const { number, text, otp, source = 'Bot Push' } = req.body as {
-      number?: string;
-      text?: string;
-      otp?: string;
-      source?: string;
-    };
-    if (!number || !text) {
-      res.status(400).json({ error: 'number and text required' });
-      return;
-    }
-    recordOtpMessage({ number, text, otp, source });
-    res.json({ ok: true });
-  });
-
+  // Superfast real-time OTP poll against panel success-otp + liveOtpInbox
   app.post('/api/otp/poll', async (req: Request, res: Response) => {
-    const { numbers = [] } = req.body as { numbers?: string[] };
+    const { numbers = [], userId } = req.body as { numbers?: string[]; userId?: string };
     const cleanTargets = numbers.map(cleanDigits).filter((n) => n.length >= 6);
     if (cleanTargets.length === 0) {
-      res.json({ messages: [], panelCount: runtimePanels.length });
+      res.json({ messages: [], user: userId ? ensureUser(String(userId)) : undefined });
       return;
     }
 
-    // Throttle upstream panel polling to once every 4 seconds
-    if (runtimePanels.length > 0 && Date.now() - lastPanelPollAt > 4000) {
-      lastPanelPollAt = Date.now();
-      await Promise.allSettled(
-        runtimePanels
-          .filter((p) => p.active !== false)
-          .slice(0, 6)
-          .map(async (panel) => {
-            const parsed = await fetchPanelRows(panel as unknown as Record<string, unknown>);
-            for (const row of parsed.sampleRows) {
-              recordOtpMessage({
-                number: row.number,
-                text: row.message,
-                otp: row.otp,
-                source: panel.name || 'Panel',
-              });
-            }
-          }),
-      );
-    }
+    await refreshPanelFeed();
 
     const matches = liveOtpInbox.filter((msg) =>
       cleanTargets.some((target) => {
@@ -756,31 +581,122 @@ async function createApp() {
       }),
     );
 
-    res.json({ messages: matches.slice(0, 20), panelCount: runtimePanels.length });
+    res.json({
+      messages: matches.slice(0, 20),
+      user: userId ? ensureUser(String(userId)) : undefined,
+    });
   });
 
-  app.post('/api/telegram/notify', async (req: Request, res: Response) => {
-    const token = process.env.TELEGRAM_BOT_TOKEN;
-    if (!token) {
-      res.status(400).json({ ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' });
-      return;
-    }
-    const { chatId, text } = req.body as { chatId?: string; text?: string };
-    if (!chatId || !text) {
-      res.status(400).json({ ok: false, error: 'chatId and text are required.' });
+  // Optional push endpoint from Python bot if running in parallel
+  app.post('/api/otp/push', (req: Request, res: Response) => {
+    const expectedSecret = process.env.OTP_SYNC_SECRET || process.env.TELEGRAM_BOT_TOKEN;
+    if (expectedSecret) {
+      const authHeader = req.headers.authorization || '';
+      if (authHeader !== `Bearer ${expectedSecret}`) {
+        res.status(403).json({ error: 'Unauthorized OTP push' });
+        return;
+      }
+    } else if (process.env.NODE_ENV === 'production') {
+      res.status(403).json({ error: 'Server sync secret not configured.' });
       return;
     }
 
+    const { number, text, otp, service = 'SMS' } = req.body as {
+      number?: string;
+      text?: string;
+      otp?: string;
+      service?: string;
+    };
+    if (!number || !text) {
+      res.status(400).json({ error: 'number and text required' });
+      return;
+    }
+    const cleanNum = cleanDigits(number);
+    const extracted = otp ?? extractOtpInline(text);
+    const id = `push_${cleanNum}_${extracted || Date.now()}`;
+    recordLiveOtp({ id, number: cleanNum, text, otp: extracted, service, timestamp: Date.now() });
+    res.json({ ok: true });
+  });
+
+  // Real user withdrawal submission
+  app.post('/api/user/withdraw', (req: Request, res: Response) => {
+    const { userId, fullName, amount, method, accountNumber } = req.body as {
+      userId?: string;
+      fullName?: string;
+      amount?: number;
+      method?: string;
+      accountNumber?: string;
+    };
+
+    const uid = String(userId || '').trim();
+    if (!uid) {
+      res.status(400).json({ error: 'Invalid user session.' });
+      return;
+    }
+    const user = ensureUser(uid);
+    const numAmt = Number(amount || 0);
+    if (!Number.isFinite(numAmt) || numAmt < MIN_WITHDRAW_BDT) {
+      res.status(400).json({ error: `Minimum withdrawal is ৳${MIN_WITHDRAW_BDT}.` });
+      return;
+    }
+    if (numAmt > user.balance) {
+      res.status(400).json({ error: 'Insufficient balance.' });
+      return;
+    }
+    if (!method || !DEFAULT_METHODS.includes(method)) {
+      res.status(400).json({ error: 'Select a valid withdrawal method.' });
+      return;
+    }
+    if (!accountNumber || accountNumber.trim().length < 4) {
+      res.status(400).json({ error: 'Enter a valid account or wallet number.' });
+      return;
+    }
+
+    user.balance = Number((user.balance - numAmt).toFixed(2));
+    const reqEntry: StoredWithdrawal = {
+      id: `w_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      user_id: user.user_id,
+      full_name: String(fullName || user.display_name).trim(),
+      amount: numAmt,
+      method,
+      number: accountNumber.trim(),
+      status: 'pending',
+      timestamp: Date.now(),
+    };
+    store.withdrawals.unshift(reqEntry);
+    saveStore();
+
+    res.json({ ok: true, user, withdrawal: reqEntry });
+  });
+
+  // WhatsApp Linker proxy (when user connects sender in Tools)
+  app.post('/api/checker/ws-connect', async (req: Request, res: Response) => {
     try {
-      const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chatId, text: String(text).slice(0, 4000) }),
-      });
-      const tgData = (await tgRes.json()) as Record<string, unknown>;
-      res.status(tgRes.ok ? 200 : 400).json(tgData);
+      const { phone } = req.body as { phone?: string };
+      const cleanPhone = cleanDigits(phone || '');
+      const key = process.env.MASTER_API_KEY || '';
+      if (!key) {
+        res.status(400).json({ error: 'WhatsApp Linker gateway key is not configured on server.' });
+        return;
+      }
+      if (cleanPhone.length < 7) {
+        res.status(400).json({ error: 'Valid phone number with country code is required.' });
+        return;
+      }
+      const baseUrl = validateExternalHttpUrl(process.env.MASTER_API_URL || DEFAULT_CHECKER_URL);
+      const endpoint = `${baseUrl.toString().replace(/\/$/, '')}/connect-whatsapp`;
+      const { status, data } = await fetchJsonWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiKey: key, phone: cleanPhone }),
+        },
+        15000,
+      );
+      res.status(status >= 400 ? status : 200).json(data);
     } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Telegram request failed' });
+      res.status(500).json({ error: err instanceof Error ? err.message : 'WhatsApp connect failed' });
     }
   });
 
@@ -804,8 +720,11 @@ async function createApp() {
     });
   }
 
+  // Warm up live feed immediately at server boot so first user sees hot ranges instantly!
+  refreshPanelFeed(true).catch(() => {});
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DXA OTP Mini App server listening on http://0.0.0.0:${PORT}`);
+    console.log(`ULTRA SMS HUB server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
